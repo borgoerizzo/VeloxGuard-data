@@ -175,6 +175,27 @@ class Roads:
         return [(wid, i, q) for _, wid, i, q in found
                 if RANK.get(self.ways[wid]["tags"].get("highway"), 0) >= top - 1]
 
+    def along(self, camera, wanted, min_rank, radius=60):
+        """Najbliža cesta uz kameru kojom se smije voziti u smjeru `wanted`."""
+        p = (camera["lat"], camera["lon"])
+        gx, gy = int(p[0] * 500), int(p[1] * 500)
+        best = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for wid, i in self.grid.get((gx + dx, gy + dy), []):
+                    way = self.ways[wid]
+                    if RANK.get(way["tags"].get("highway"), 0) < min_rank:
+                        continue
+                    a, b = way["pts"][i], way["pts"][i + 1]
+                    d, _, q = project(p, a, b)
+                    if d > radius or (best and d >= best[0]):
+                        continue
+                    for travel in allowed_directions(way["tags"]):
+                        heading = bearing(a, b) if travel == 1 else bearing(b, a)
+                        if angle_diff(heading, wanted) <= 45:
+                            best = (d, wid, i, q, travel)
+        return None if best is None else best[1:]
+
     def upstream(self, wid, seg, point, travel):
         """Točke od kamere unatrag (suprotno smjeru vožnje) do CORRIDOR_M."""
         path, total = [point], 0.0
@@ -265,6 +286,15 @@ def build_camera(camera, relation, roads):
     tags = camera.get("tags", {})
     snapped = roads.snap(camera)
     approaches, street, way_speed = [], "", None
+
+    def add(wid, seg, point, travel):
+        path = roads.upstream(wid, seg, point, travel)
+        if len(path) < 2:
+            return
+        approach = simplify(path[::-1], SIMPLIFY_M)
+        if sum(dist(a, b) for a, b in zip(approach, approach[1:])) >= 60:
+            approaches.append(approach)
+
     for wid, seg, point in snapped:
         way = roads.ways[wid]
         street = street or way["tags"].get("name") or way["tags"].get("ref", "")
@@ -274,21 +304,23 @@ def build_camera(camera, relation, roads):
         if len(directions) == 2 and tag in ("forward", "backward"):
             directions = [1 if tag == "forward" else -1]
         for travel in directions:
-            path = roads.upstream(wid, seg, point, travel)
-            if len(path) < 2:
-                continue
-            approach = simplify(path[::-1], SIMPLIFY_M)
-            if sum(dist(a, b) for a, b in zip(approach, approach[1:])) < 60:
-                continue
-            approaches.append(approach)
+            add(wid, seg, point, travel)
 
     # enforcement relacija jednoznačno kaže otkud dolazi nadzirani promet
-    if relation and relation["from"] and approaches:
+    if relation and relation["from"]:
         here = (camera["lat"], camera["lon"])
         wanted = [bearing(src, here) for src in relation["from"] if dist(src, here) > 5]
         kept = [a for a in approaches
                 if any(angle_diff(travel_bearing(a), w) <= 60 for w in wanted)]
-        approaches = kept or approaches
+        approaches[:] = kept or approaches
+        # smjer iz relacije bez linije: obično druga kolnička traka, malo dalje od kamere
+        min_rank = max((RANK.get(roads.ways[f[0]]["tags"].get("highway"), 0)
+                        for f in snapped), default=1) - 1
+        for w in wanted:
+            if not any(angle_diff(travel_bearing(a), w) <= 60 for a in approaches):
+                found = roads.along(camera, w, min_rank)
+                if found:
+                    add(*found)
 
     unique = []
     for a in approaches:

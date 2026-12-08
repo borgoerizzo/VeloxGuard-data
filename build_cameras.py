@@ -9,6 +9,7 @@ Pokretanje: python build_cameras.py croatia-latest.osm.pbf
 Podaci: (c) OpenStreetMap contributors, ODbL.
 """
 import argparse
+import collections
 import datetime
 import hashlib
 import json
@@ -317,6 +318,35 @@ def build_camera(camera, relation, roads):
     }
 
 
+def report_directions(raw, relations, cameras):
+    """Koliko enforcement relacije stvarno sužavaju smjer (dijagnostika u logu)."""
+    stats = collections.Counter()
+    examples = []
+    for camera in cameras:
+        cid = int(camera["id"])
+        relation = relations.get(cid)
+        if not relation:
+            continue
+        here = (raw[cid]["lat"], raw[cid]["lon"])
+        wanted = [round(bearing(src, here)) for src in relation["from"] if dist(src, here) > 5]
+        count = len(camera["approaches"].split("|")) if camera["approaches"] else 0
+        if not relation["from"]:
+            stats["bez from"] += 1
+        elif not wanted:
+            stats["from na samoj kameri"] += 1
+        else:
+            spread = max(angle_diff(a, b) for a in wanted for b in wanted)
+            stats[f"{'oba smjera' if spread > 120 else 'jedan smjer'} u relaciji, {count} prilaza"] += 1
+            if spread <= 120 and count > 1 and len(examples) < 8:
+                far = [round(dist(src, here)) for src in relation["from"]]
+                examples.append(f"  {cid}: from {wanted} na {far} m, prilazi " + str(
+                    [round(travel_bearing([tuple(map(float, p.split(','))) for p in a.split(';')]))
+                     for a in camera["approaches"].split("|")]))
+    print("Relacije:", dict(stats))
+    for example in examples:
+        print(example)
+
+
 def apply_overrides(cameras, overrides):
     by_id = {c["id"]: c for c in cameras}
     for cid in overrides.get("ukloni", []):
@@ -361,6 +391,7 @@ def main():
         ways.update(roads_here)
     roads = Roads(ways)
     cameras = [build_camera(c, relations.get(cid), roads) for cid, c in raw.items()]
+    report_directions(raw, relations, cameras)
 
     overrides_file = out / "ispravci.json"
     overrides = json.loads(overrides_file.read_text("utf-8")) if overrides_file.exists() else {}

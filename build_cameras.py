@@ -310,9 +310,6 @@ def build_camera(camera, relation, roads):
     if relation and relation["from"]:
         here = (camera["lat"], camera["lon"])
         wanted = [bearing(src, here) for src in relation["from"] if dist(src, here) > 5]
-        kept = [a for a in approaches
-                if any(angle_diff(travel_bearing(a), w) <= 60 for w in wanted)]
-        approaches[:] = kept or approaches
         # smjer iz relacije bez linije: obično druga kolnička traka, malo dalje od kamere
         min_rank = max((RANK.get(roads.ways[f[0]]["tags"].get("highway"), 0)
                         for f in snapped), default=1) - 1
@@ -321,6 +318,9 @@ def build_camera(camera, relation, roads):
                 found = roads.along(camera, w, min_rank)
                 if found:
                     add(*found)
+        kept = [a for a in approaches
+                if any(angle_diff(travel_bearing(a), w) <= 60 for w in wanted)]
+        approaches[:] = kept or approaches
 
     unique = []
     for a in approaches:

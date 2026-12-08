@@ -14,14 +14,17 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install "osmium>=4,<5"
+      - name: Preuzmi izvadak karte Hrvatske
+        run: curl -fsSL --retry 5 -o "$RUNNER_TEMP/hr.osm.pbf" https://download.geofabrik.de/europe/croatia-latest.osm.pbf
       - name: Izgradi bazu
-        run: python -u build_cameras.py
+        run: python -u build_cameras.py "$RUNNER_TEMP/hr.osm.pbf"
       - name: Objavi ako se promijenila
         run: |
           git add cameras.json manifest.json

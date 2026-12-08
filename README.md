@@ -11,7 +11,8 @@ najnovijoj verziji aplikacije.
 | `update.json` | najnovija verzija aplikacije |
 | `build_cameras.py` | gradi `cameras.json` i `manifest.json` |
 
-Bazu jednom tjedno obnavlja GitHub Action (`Actions → Baza kamera → Run workflow` za ručno
+Bazu jednom tjedno iz [Geofabrikova izvatka](https://download.geofabrik.de/europe/croatia.html)
+obnavlja GitHub Action (`Actions → Baza kamera → Run workflow` za ručno
 pokretanje). Ako broj kamera padne za više od 10 %, nova baza se ne objavljuje.
 
 ## Ručni ispravci (`ispravci.json`)

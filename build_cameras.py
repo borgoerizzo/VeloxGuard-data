@@ -4,7 +4,8 @@
 Za svaku kameru i svaki smjer koji nadzire izračuna se linija ceste kojom se do nje
 dolazi (zadnjih ~800 m). Aplikacija upozorava samo ako vozite po toj liniji.
 
-Samo standardna biblioteka. Pokretanje: python build_cameras.py
+Ulaz je izvadak karte s https://download.geofabrik.de (treba: pip install osmium).
+Pokretanje: python build_cameras.py croatia-latest.osm.pbf
 Podaci: (c) OpenStreetMap contributors, ODbL.
 """
 import argparse
@@ -14,32 +15,19 @@ import json
 import math
 import re
 import sys
-import time
-import urllib.parse
-import urllib.request
 from pathlib import Path
-
-COUNTRIES = ["HR"]
-ENDPOINTS = [
-    "https://overpass-api.de/api/interpreter",
-    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-]
-USER_AGENT = "VeloxGuard-data-builder/1.0"
 
 CORRIDOR_M = 800          # duljina koridora uzvodno od kamere
 SNAP_M = 35               # kamera uz cestu: najveći odmak od linije ceste
 SNAP_SPREAD_M = 12        # uz najbližu cestu uzmi i one do ovoliko dalje (dvije kolničke trake)
 MAX_TURN_DEG = 70         # veći lom na spoju znači da cesta ne ide tuda
 SIMPLIFY_M = 4
-BATCH = 20
-ROAD_RADIUS_M = 900
+CELL = 0.01               # ćelija mreže za odabir cesta oko kamera (~1 km)
 
 RANK = {"motorway": 7, "trunk": 6, "primary": 5, "secondary": 4, "tertiary": 3,
         "unclassified": 2, "residential": 2, "living_street": 1,
         "motorway_link": 6, "trunk_link": 5, "primary_link": 4,
         "secondary_link": 3, "tertiary_link": 2}
-HIGHWAY_RE = "^(%s)$" % "|".join(RANK)
 
 M_PER_DEG = 111_320.0
 
@@ -77,101 +65,60 @@ def project(p, a, b):
     return math.hypot(px - (ax + dx * t), py - (ay + dy * t)), t, q
 
 
-# --- Overpass ---------------------------------------------------------------
+# --- Čitanje izvatka karte ----------------------------------------------------
 
-CACHE = Path(__file__).parent / ".cache"
-CACHE_SECONDS = 24 * 3600
+def read_extract(path):
+    """Kamere, enforcement relacije i ceste oko kamera iz .osm.pbf datoteke."""
+    import osmium
 
+    cameras = {}
+    nodes = osmium.FileProcessor(path, osmium.osm.NODE)         .with_filter(osmium.filter.TagFilter(("highway", "speed_camera")))
+    for n in nodes:
+        cameras[n.id] = {"id": n.id, "lat": n.location.lat, "lon": n.location.lon,
+                         "tags": {t.k: t.v for t in n.tags}}
 
-class Unavailable(Exception):
-    pass
+    found = []
+    rels = osmium.FileProcessor(path, osmium.osm.RELATION)         .with_filter(osmium.filter.TagFilter(("type", "enforcement")))
+    for r in rels:
+        members = [(m.type, m.ref, m.role) for m in r.members]
+        devices = [ref for kind, ref, role in members
+                   if kind == "n" and role == "device" and ref in cameras]
+        if devices:
+            sources = [ref for kind, ref, role in members if kind == "n" and role == "from"]
+            found.append((devices, sources, r.tags.get("enforcement", "")))
 
+    wanted = {ref for _, sources, _ in found for ref in sources}
+    positions = {}
+    if wanted:
+        for n in osmium.FileProcessor(path, osmium.osm.NODE)                 .with_filter(osmium.filter.IdFilter(wanted)):
+            positions[n.id] = (n.location.lat, n.location.lon)
 
-def overpass(query, rounds=4):
-    # Odgovori se čuvaju dan dana, pa prekinuta gradnja nastavlja gdje je stala.
-    cached = CACHE / (hashlib.sha256(query.encode("utf-8")).hexdigest() + ".json")
-    if cached.exists() and time.time() - cached.stat().st_mtime < CACHE_SECONDS:
-        return json.loads(cached.read_text("utf-8"))
-    last = None
-    for attempt in range(rounds):
-        for url in ENDPOINTS:
-            try:
-                body = urllib.parse.urlencode({"data": query}).encode()
-                req = urllib.request.Request(url, data=body, headers={"User-Agent": USER_AGENT})
-                with urllib.request.urlopen(req, timeout=180) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                if "runtime error" in data.get("remark", ""):
-                    raise RuntimeError(data["remark"])
-                # Ispravan poslužitelj ide na početak reda za sljedeće upite.
-                ENDPOINTS.remove(url)
-                ENDPOINTS.insert(0, url)
-                CACHE.mkdir(exist_ok=True)
-                cached.write_text(json.dumps(data), "utf-8")
-                return data
-            except Exception as exc:  # poslužitelji su često preopterećeni
-                last = exc
-                print(f"  {url}: {exc}", file=sys.stderr, flush=True)
-        if attempt + 1 < rounds:
-            time.sleep(20 * (attempt + 1))
-    raise Unavailable(f"Overpass nedostupan: {last}")
-
-
-def fetch_cameras(country):
-    data = overpass(f"""[out:json][timeout:170];
-area["ISO3166-1"="{country}"][admin_level=2]->.a;
-node["highway"="speed_camera"](area.a)->.cam;
-.cam out body;
-rel(bn.cam)["type"="enforcement"]->.r;
-.r out body;
-node(r.r);
-out skel;""")
-    elements = data["elements"]
-    cameras = {e["id"]: e for e in elements
-               if e["type"] == "node" and e.get("tags", {}).get("highway") == "speed_camera"}
-    nodes = {e["id"]: (e["lat"], e["lon"]) for e in elements if e["type"] == "node"}
     relations = {}
-    for rel in (e for e in elements if e["type"] == "relation"):
-        members = rel.get("members", [])
-        sources = [nodes[m["ref"]] for m in members if m["role"] == "from" and m["ref"] in nodes]
-        for m in members:
-            if m["role"] == "device" and m["ref"] in cameras:
-                entry = relations.setdefault(m["ref"], {"from": [], "kinds": set()})
-                entry["from"] += sources
-                entry["kinds"].add(rel.get("tags", {}).get("enforcement", ""))
-    return cameras, relations
+    for devices, sources, kind in found:
+        for device in devices:
+            entry = relations.setdefault(device, {"from": [], "kinds": set()})
+            entry["from"] += [positions[ref] for ref in sources if ref in positions]
+            entry["kinds"].add(kind)
 
+    near = set()
+    for c in cameras.values():
+        x, y = int(c["lat"] // CELL), int(c["lon"] // CELL)
+        near.update((x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-2, -1, 0, 1, 2))
 
-def fetch_roads(cameras):
     ways = {}
-    ordered = sorted(cameras, key=lambda c: (round(c["lat"], 1), c["lon"]))
-    pending = [ordered[i:i + BATCH] for i in range(0, len(ordered), BATCH)]
-    done = 0
-    while pending:
-        batch = pending.pop(0)
-        ids = ",".join(str(c["id"]) for c in batch)
-        try:
-            data = overpass(f"""[out:json][timeout:170];
-node(id:{ids})->.cam;
-way(around.cam:{ROAD_RADIUS_M})["highway"~"{HIGHWAY_RE}"];
-out body geom;""", rounds=2 if len(batch) > 5 else 6)
-        except Unavailable:
-            if len(batch) <= 5:
-                raise
-            # prevelik upit za opterećen poslužitelj: pola po pola
-            half = len(batch) // 2
-            pending[:0] = [batch[:half], batch[half:]]
+    roads = osmium.FileProcessor(path, osmium.osm.NODE | osmium.osm.WAY)         .with_locations()         .with_filter(osmium.filter.EntityFilter(osmium.osm.WAY))         .with_filter(osmium.filter.KeyFilter("highway"))
+    for w in roads:
+        if w.tags.get("highway") not in RANK:
             continue
-        for w in data["elements"]:
-            if w["type"] == "way" and "geometry" in w:
-                ways[w["id"]] = {
-                    "nodes": w["nodes"],
-                    "pts": [(g["lat"], g["lon"]) for g in w["geometry"]],
-                    "tags": w.get("tags", {}),
-                }
-        done += len(batch)
-        print(f"  ceste: {done}/{len(ordered)} kamera, {len(ways)} cesta", flush=True)
-        time.sleep(1)
-    return ways
+        points = [(n.ref, n.location.lat, n.location.lon) for n in w.nodes if n.location.valid()]
+        if len(points) < 2:
+            continue
+        if not any((int(lat // CELL), int(lon // CELL)) in near for _, lat, lon in points):
+            continue
+        ways[w.id] = {"nodes": [p[0] for p in points],
+                      "pts": [(p[1], p[2]) for p in points],
+                      "tags": {t.k: t.v for t in w.tags}}
+    return cameras, relations, ways
 
 
 # --- Geometrija cesta -------------------------------------------------------
@@ -399,17 +346,20 @@ def apply_overrides(cameras, overrides):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("extracts", nargs="+", help=".osm.pbf izvaci")
     parser.add_argument("--out", default=str(Path(__file__).parent))
     args = parser.parse_args()
     out = Path(args.out)
 
-    raw, relations = {}, {}
-    for country in COUNTRIES:
-        cameras, rels = fetch_cameras(country)
-        print(f"{country}: {len(cameras)} kamera, {len(rels)} s enforcement relacijom", flush=True)
-        raw.update(cameras)
+    raw, relations, ways = {}, {}, {}
+    for extract in args.extracts:
+        found, rels, roads_here = read_extract(extract)
+        print(f"{extract}: {len(found)} kamera, {len(rels)} s enforcement relacijom, "
+              f"{len(roads_here)} cesta u blizini", flush=True)
+        raw.update(found)
         relations.update(rels)
-    roads = Roads(fetch_roads(list(raw.values())))
+        ways.update(roads_here)
+    roads = Roads(ways)
     cameras = [build_camera(c, relations.get(cid), roads) for cid, c in raw.items()]
 
     overrides_file = out / "ispravci.json"

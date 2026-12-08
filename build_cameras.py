@@ -444,7 +444,9 @@ def main():
     (out / "cameras.json").write_text(body, "utf-8", newline="\n")
     manifest = {
         "schema": 1,
-        "version": int(datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H")),
+        # uvijek veća od prethodne, i kad se gradi dvaput u istom satu
+        "version": max(int(datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H")),
+                       old.get("version", 0) + 1),
         "count": len(cameras),
         "withCorridor": with_corridor,
         "oneDirection": one_way,

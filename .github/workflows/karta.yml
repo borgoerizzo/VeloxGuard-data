@@ -7,7 +7,7 @@ on:
     inputs:
       maxzoom:
         description: "Najveci zoom"
-        default: "14"
+        default: "13"
 
 permissions:
   contents: write
@@ -31,7 +31,7 @@ jobs:
           ./pmtiles version
       - name: Izreži Hrvatsku iz Protomaps karte
         env:
-          MAXZOOM: ${{ inputs.maxzoom || '14' }}
+          MAXZOOM: ${{ inputs.maxzoom || '13' }}
         run: |
           for back in 0 1 2 3 4; do
             DAY=$(date -u -d "-$back day" +%Y%m%d)

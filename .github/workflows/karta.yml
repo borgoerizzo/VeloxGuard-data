@@ -1,0 +1,73 @@
+name: Offline karta Hrvatske
+
+on:
+  schedule:
+    - cron: "41 4 1 * *"   # prvog u mjesecu
+  workflow_dispatch:
+    inputs:
+      maxzoom:
+        description: "Najveci zoom"
+        default: "15"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: karta
+
+env:
+  PMTILES_VERSION: "1.31.2"
+  BBOX: "13.0,42.0,19.8,46.8"   # Hrvatska s pograničnim pojasom
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Alat pmtiles
+        run: |
+          curl -fsSL "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_VERSION}/go-pmtiles_${PMTILES_VERSION}_Linux_x86_64.tar.gz" | tar -xz pmtiles
+          ./pmtiles version
+      - name: Izreži Hrvatsku iz Protomaps karte
+        env:
+          MAXZOOM: ${{ inputs.maxzoom || '15' }}
+        run: |
+          for back in 0 1 2 3 4; do
+            DAY=$(date -u -d "-$back day" +%Y%m%d)
+            if curl -fsI "https://build.protomaps.com/$DAY.pmtiles" >/dev/null; then break; fi
+          done
+          echo "Izvor: $DAY"
+          echo "DAY=$DAY" >> "$GITHUB_ENV"
+          ./pmtiles extract "https://build.protomaps.com/$DAY.pmtiles" hrvatska.pmtiles \
+            --bbox="$BBOX" --maxzoom="$MAXZOOM" --dry-run
+          ./pmtiles extract "https://build.protomaps.com/$DAY.pmtiles" hrvatska.pmtiles \
+            --bbox="$BBOX" --maxzoom="$MAXZOOM"
+          ls -l hrvatska.pmtiles
+          ./pmtiles show hrvatska.pmtiles | head -30
+      - name: Objavi
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SIZE=$(stat -c %s hrvatska.pmtiles)
+          if [ "$SIZE" -gt 2000000000 ]; then echo "Datoteka veća od 2 GB"; exit 1; fi
+          SHA=$(sha256sum hrvatska.pmtiles | cut -d' ' -f1)
+          gh release view karta >/dev/null 2>&1 || gh release create karta --title "Offline karta Hrvatske" \
+            --notes "Protomaps podaci (c) OpenStreetMap contributors, ODbL. Datoteka se zamjenjuje mjesečno."
+          gh release upload karta hrvatska.pmtiles --clobber
+          cat > karta.json <<JSON
+          {
+            "version": ${DAY},
+            "size": ${SIZE},
+            "sha256": "${SHA}",
+            "bbox": "${BBOX}",
+            "url": "https://github.com/${{ github.repository }}/releases/download/karta/hrvatska.pmtiles"
+          }
+          JSON
+          sed -i 's/^          //' karta.json
+          git add karta.json
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Karta ${DAY}"
+          git push

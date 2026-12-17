@@ -17,7 +17,7 @@ concurrency:
 
 env:
   PMTILES_VERSION: "1.31.2"
-  BBOX: "13.0,42.0,19.8,46.8"   # Hrvatska s pograničnim pojasom
+  BBOX: "13.4,42.3,19.5,46.6"   # Hrvatska s uskim pograničnim pojasom
 
 jobs:
   build:

@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "version": 2026121419,
-  "count": 1040,
-  "withCorridor": 1040,
+  "version": 2026122110,
+  "count": 1039,
+  "withCorridor": 1039,
   "oneDirection": 86,
-  "sha256": "ba2146e4ea7bddff73700a256c6d63443151a85aa8ab92b7e3a8990b351dcd28",
+  "sha256": "aec15ae28aa752e7ec9b4d40b04483622b874f81f3d533d84734b821a1ee90c0",
   "removed": [],
   "attribution": "(c) OpenStreetMap contributors, ODbL"
 }
